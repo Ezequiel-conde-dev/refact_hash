@@ -778,11 +778,7 @@ def save_largefile_to_s3_transient_zone(bucket_name: str, key: str, data: pd.Dat
                     f"Advertencia: No se pudo eliminar el archivo temporal '{temp_path}': {e_remove}"
                 )
 
-def defined_filename_output(
-    filename: str,
-    regex_patterns: Optional[List[List[str]]] = None,
-    exclude: Optional[List[str]] = None,
-) -> str:
+def defined_filename_output(filename: str,regex_patterns: Optional[List[str]] = None,exclude: Optional[List[str]] = None,) -> str:
     """
     HPE: 013
     Descripción del Algoritmo:
@@ -807,51 +803,64 @@ def defined_filename_output(
         ValueError: Si la normalización falla en todos los intentos posibles.
         RuntimeError: Para cualquier error inesperado durante el procesamiento.
     """
+    # --- 1. Validación de entradas ---
     if not isinstance(filename, str) or not filename.strip():
         raise TypeError("El argumento 'filename' debe ser una cadena no vacía.")
 
-    base_with_ext = os.path.basename(filename.strip())
-    base, ext = os.path.splitext(base_with_ext)
-    base = base.strip()
+    if regex_patterns is not None and not isinstance(regex_patterns, list):
+        raise TypeError(
+            "El argumento 'regex_patterns' debe ser una lista de cadenas o None."
+        )
 
-    # --- 1. Aplicar Exclusiones ---
-    adjusted_base = base
-    if exclude:
-        for exclusion_pattern in exclude:
-            adjusted_base = re.sub(
-                re.escape(exclusion_pattern), "", adjusted_base, flags=re.IGNORECASE
-            )
+    if exclude is not None and not isinstance(exclude, list):
+        raise TypeError("El argumento 'exclude' debe ser una lista de strings o None.")
 
-    # --- 2. Intentar regex_patterns (DynamoDB) ---
-    if regex_patterns:
-        for pair in regex_patterns:
-            if len(pair) == 2:
-                pattern, output_format = pair
-                if re.search(pattern, base_with_ext, re.IGNORECASE):
-                    print(f"[INFO] Coincidencia con regex_pattern: {pattern}")
-                    # Aquí podrías aplicar lógica basada en output_format si fuera necesario,
-                    # por ahora devolvemos el formato definido.
-                    return output_format.lower()
-
-    # --- 3. Intentar casos especiales de código ---
+    # --- 2. Preparación del nombre base y exclusiones ---
     try:
-        special_name = handle_special_cases(base_with_ext)
-        if special_name:
-            print(f"[INFO] Caso especial detectado: '{special_name}'")
-            return special_name.lower()
-    except ValueError as e:
-        # Si es un caso especial pero tiene error (ej: fecha inválida), fallamos explícitamente.
-        raise ValueError(f"Fallo en caso especial: {e}")
+        base, ext = os.path.splitext(os.path.basename(filename.strip()))
+        base = base.strip()
+        adjusted_base = base
 
-    # --- 4. Intentar normalización estándar ---
-    try:
-        # Intentamos con el base ajustado (sin extensión y sin exclusiones)
-        output_name = normalize_filename(adjusted_base)
-        print(f"[INFO] Normalización estándar exitosa: '{output_name}'")
+        if exclude:
+            for exclusion_pattern in exclude:
+                adjusted_base = re.sub(
+                    re.escape(exclusion_pattern), "", adjusted_base, flags=re.IGNORECASE
+                )
+
+        # --- 3. Normalización ---
+        # 3.1 Intentar detectar casos especiales con el nombre COMPLETO (original)
+        try:
+            special_name = handle_special_cases(base + ext)
+            if special_name:
+                normalized_special = special_name.lower()
+                print(f"[INFO] Caso especial detectado: '{normalized_special}'")
+                return normalized_special
+        except ValueError as e:
+            # Errores críticos dentro de casos especiales
+            print(f"[ERROR CRÍTICO] Fallo en validación de caso especial: {e}")
+            raise e
+
+        # 3.2 Intentar normalización estándar
+        try:
+            output_name = normalize_filename(adjusted_base)
+        except ValueError:
+            if ext:
+                full_name = adjusted_base + ext
+                output_name = normalize_filename(full_name)
+            else:
+                raise
+        
+        print(f"Nombre de archivo que llega a las transient-zone: '{output_name}'")
+
         return output_name.lower()
-    except ValueError:
-        # Si falla, el archivo no es válido según nuestras reglas.
-        raise ValueError(f"No se pudo normalizar el archivo '{filename}'. No cumple ningún patrón.")
+
+    except Exception as e:
+        if isinstance(e, ValueError):
+            raise e
+        error_message = (
+            f"Ocurrió un error inesperado al procesar '{filename}': {str(e)}"
+        )
+        raise RuntimeError(error_message) from e
 
 def move_to_backup(bucket_name: str, source_key: str, backup_key: str):
     """
